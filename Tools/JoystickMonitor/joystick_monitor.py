@@ -103,7 +103,7 @@ def draw_hat_grid(cx, cy, hat, cw=64, ch=40, gap=8):
 
 # button names on the ESP's merged gamepad report: 0 = C64 fire, 1..10 = PS2 pad
 BTN_NAMES = ["FIRE", "X", "O", "SQ", "TR", "L1", "R1", "L2", "R2", "SEL", "START",
-             "ANALOG", "L3", "R3"]
+             "ANALOG", "L3", "R3", "KEY"]
 
 
 def draw_buttons(cx, y, n, get_btn, per_row=6, cw=88, ch=30, gap=8):

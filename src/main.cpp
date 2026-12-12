@@ -298,6 +298,8 @@ static void sendReports(bool force) {
   if (psxDown(PSX_L3))       btns |= 1 << 12;
   if (psxDown(PSX_R3))       btns |= 1 << 13;
   if (emuPsxOn || psxAnalog)  btns |= 1 << 11;  // "analog" light/state
+  if (sKey)                  btns |= 1 << 14;    // key switch mirrored, so the
+                                                  // monitor (gamepad-only) sees it too
   // hat: C64 stick if moved, else PSX d-pad
   uint8_t hat = hatValue();
   if (hat == 0) {
