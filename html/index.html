@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Web</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1 id="appname">ESP32</h1>
+  <span id="ver" class="badge"></span>
+  <span id="wsdot" class="dot off" title="websocket"></span>
+  <button id="btn-settings" class="ghost">Settings</button>
+</header>
+
+<main>
+  <!-- app-specific cards go here (controls etc.) -->
+
+  <section class="card">
+    <h2>Joystick (C64 digital, active-low switches)</h2>
+    <div class="joypad">
+      <span class="sw" id="sw-up" data-k="up">UP</span>
+      <span class="sw" id="sw-left" data-k="left">LEFT</span>
+      <span class="sw fire" id="sw-fire" data-k="fire">FIRE</span>
+      <span class="sw" id="sw-right" data-k="right">RIGHT</span>
+      <span class="sw" id="sw-down" data-k="down">DOWN</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Keyboard key (switch)</h2>
+    <div class="row">
+      <span class="sw big" id="sw-key">KEY</span>
+      <span>pressed: <b id="key-pressed">-</b></span>
+      <span>key: <b id="key-name">-</b> (<b id="key-code">-</b>)</span>
+    </div>
+    <div class="row">
+      <label for="key-select">Program key</label>
+      <select id="key-select"></select>
+      <input id="key-custom" type="number" min="1" max="255" placeholder="HID code" style="max-width:110px">
+      <button id="btn-setkey">Set key</button>
+      <span id="key-status"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Status</h2>
+    <div class="grid">
+      <span>Time</span><b id="st-time">-</b>
+      <span>Mode</span><b id="st-mode">-</b>
+      <span>IP</span><b id="st-ip">-</b>
+      <span>SSID</span><b id="st-ssid">-</b>
+      <span>Hostname</span><b id="st-host">-</b>
+      <span>FPS</span><b id="st-fps">-</b>
+      <span>Chip temp</span><b id="st-temp">-</b>
+      <span>Free heap</span><b id="st-heap">-</b>
+      <span>Uptime</span><b id="st-uptime">-</b>
+      <span>TZ</span><b id="st-tz">-</b>
+      <span>NTP</span><b id="st-ntp">-</b>
+      <span>Location</span><b id="st-loc">-</b>
+    </div>
+  </section>
+</main>
+
+<div id="modal" class="hidden">
+  <div class="sheet">
+    <h2>Settings</h2>
+    <div class="row"><label for="set-host">Hostname</label><input id="set-host" type="text"></div>
+    <div class="row"><label for="set-ntp">NTP server</label><input id="set-ntp" type="text" placeholder="pool.ntp.org"></div>
+    <div class="row"><label for="set-tz">Timezone</label><select id="set-tz"></select></div>
+    <div class="row"><label for="set-land">Country</label><input id="set-land" type="text" maxlength="3" placeholder="NL"><label for="set-city">City</label><input id="set-city" type="text" placeholder="Amsterdam"></div>
+    <div class="row"><label for="set-lat">Lat</label><input id="set-lat" type="number" step="0.0001" min="-90" max="90" placeholder="auto"><label for="set-lon">Lon</label><input id="set-lon" type="number" step="0.0001" min="-180" max="180" placeholder="auto"><span id="set-loc" class="badge"></span></div>
+    <div class="row"><button id="btn-savesettings">Save settings</button><span id="set-status"></span></div>
+    <hr>
+    <h2>WiFi</h2>
+    <div class="row"><button id="btn-scan" class="ghost">Scan</button><select id="wifi-ssid"></select></div>
+    <div class="row"><label for="wifi-pass">Password</label><input id="wifi-pass" type="password" placeholder="leave empty to keep current"></div>
+    <div class="row"><button id="btn-savewifi">Save WiFi &amp; reboot</button><span id="wifi-status"></span></div>
+    <hr>
+    <h2>Firmware update (OTA)</h2>
+    <div class="row"><input id="ota-file" type="file" accept=".bin"><button id="btn-ota">Upload &amp; reboot</button><span id="ota-status"></span></div>
+    <div class="row"><button id="btn-close" class="ghost">Close</button></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
