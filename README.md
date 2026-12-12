@@ -17,15 +17,26 @@ page, or `key <code>` over serial; persisted in NVS.
 
 All switches are simple **connect-to-GND** (internal pull-ups, active low):
 
-| Signal      | GPIO | Notes                    |
-|-------------|------|--------------------------|
-| Joystick up    | 4  |                          |
-| Joystick down  | 5  |                          |
-| Joystick left  | 6  |                          |
-| Joystick right | 7  |                          |
-| Joystick fire  | 8  | button 1 on the gamepad |
-| Key switch     | 9  | programmable key (Space) |
-| Onboard LED    | 48 | lights while any switch is pressed |
+
+| Signal         | GPIO | Notes                              |
+| -------------- | ---- | ---------------------------------- |
+| Joystick up    | 4    |                                    |
+| Joystick down  | 5    |                                    |
+| Joystick left  | 6    |                                    |
+| Joystick right | 7    |                                    |
+| Joystick fire  | 8    | button 1 on the gamepad            |
+| Key switch     | 9    | programmable key (Space)           |
+| Onboard LED    | 48   | lights while any switch is pressed |
+
+
+
+![](assets/20261212_133941_C64_Joyystick_II.png)
+
+![](assets/20261212_140120_C64_Joyystick_III.jpeg)
+
+
+![](assets/20261212_133941_C64_Joyystick_I.jpeg)
+
 
 One joystick only for now (enough free pins, but one is enough per the C64 port
 in use). USB: device enumerates on the PC as CDC serial + HID; serial port is
@@ -61,16 +72,16 @@ key <code>              # set key HID code, e.g. "key 44" or "key 0x2C"
 
 ## Web API
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /` | web UI (gzipped embedded assets) |
-| `GET /api/status` | JSON status incl. `joy:{up,down,left,right,fire}`, `key:{pressed,code,name}` |
-| `POST /api/settings` | hostname/ntp/tz/location |
-| `POST /api/wifi` | `{"ssid","pass"}` then reboot |
-| `GET /api/scan` | wifi scan |
-| `POST /api/ota` | raw firmware .bin, reboots into it |
-| `GET /api/emu?up=1&fire=1&...` | emulate joystick/key switches (debug without hardware); `?clear=1` back to physical pins; also WS `{"cmd":"emu","v":{"fire":true}}` |
-| WS `/ws` | JSON frames; `{"cmd":"key","v":44}` programs the key; status broadcast 1x/s |
+
+| Endpoint             | Purpose                                                                     |
+| -------------------- | --------------------------------------------------------------------------- |
+| `GET /`              | web UI (gzipped embedded assets)                                            |
+| `GET /api/status`    | JSON status incl.`joy:{up,down,left,right,fire}`, `key:{pressed,code,name}` |
+| `POST /api/settings` | hostname/ntp/tz/location                                                    |
+| `POST /api/wifi`     | `{"ssid","pass"}` then reboot                                               |
+| `GET /api/scan`      | wifi scan                                                                   |
+| `POST /api/ota`      | raw firmware .bin, reboots into it                                          |
+| WS`/ws`              | JSON frames;`{"cmd":"key","v":44}` programs the key; status broadcast 1x/s  |
 
 ## Layout
 
@@ -82,4 +93,3 @@ src/version.h      APP_NAME/VERSION/BUILD (BUILD auto-bumped per build)
 html/              web UI (index.html, app.js, app.css, zones.csv, cities.csv)
 tools/embed_assets.py  pre-build: gzip assets into src/generated/web_assets.h
 ```
- 
