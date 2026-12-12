@@ -26,6 +26,10 @@ All switches are simple **connect-to-GND** (internal pull-ups, active low):
 | Joystick right | 7    |                                    |
 | Joystick fire  | 8    | button 1 on the gamepad            |
 | Key switch     | 9    | programmable key (Space)           |
+| PSX CLK        | 10   | PlayStation pad clock (ESP -> pad) |
+| PSX ATT/CS     | 11   | PlayStation pad chip select, active low |
+| PSX CMD        | 12   | open-drain, ESP -> pad (release = INPUT_PULLUP) |
+| PSX DATA       | 13   | open-drain, pad -> ESP (ACK line not wired) |
 | Onboard LED    | 48   | lights while any switch is pressed |
 
 
@@ -34,9 +38,48 @@ All switches are simple **connect-to-GND** (internal pull-ups, active low):
 ![](assets/20261212_140120_C64_Joyystick_III.jpeg)
 
 
-One joystick only for now (enough free pins, but one is enough per the C64 port
+### PlayStation controller (PSX/DualShock) on GPIO 10-13
 
-in use). USB: device enumerates on the PC as CDC serial + HID; serial port is
+4-wire clocked serial (not SPI: separate bidirectional CMD/DATA, LSB first,
+~125 kHz, bit-banged; pull-ups via INPUT_PULLUP). The pad is a **3.3 V** device
+— power it from the devkit's 3.3V pin, never 5V (ESP32-S3 GPIOs are 3.3V only).
+PS2 plug pinout (looking at the plug):
+
+| PS2 plug pin | Signal | ESP32-S3 |
+| --- | --- | --- |
+| 1 | DATA | GPIO 13 |
+| 2 | CMD | GPIO 12 |
+| 3 | (7.5V on PS1, unused on PS2) | — |
+| 4 | GND | GND |
+| 5 | 3.3V (VCC) | 3.3V out |
+| 6 | ATT / CS | GPIO 11 |
+| 7 | CLK | GPIO 10 |
+| 8 | — | — |
+| 9 | ACK | not wired |
+
+Knockoff pads labeled with SPI-style names map 1:1: **SCLK**=CLK (GPIO 10),
+**CSN**=ATT (GPIO 11), **MOSI**=CMD (GPIO 12, ESP -> pad), **MISO**=DATA
+(GPIO 13, pad -> ESP).
+
+The pad is detected by the 0x42 poll response (0xFF = absent). Polled at ~50 Hz and merged into the
+same USB gamepad (report ID 2, now 16 buttons + 4 axes): d-pad drives the hat
+when the C64 stick is neutral; btn1=cross, btn2=circle, btn3=square,
+btn4=triangle, btn5=L1, btn6=R1, btn7=L2, btn8=R2, btn9=select, btn10=start
+(btn0 = C64 fire). The pad is switched into **analog mode** (config 0x43 0x01
+on first detect); axes X/Y = PSX left stick (C64 digital when no pad), Z/Rz =
+PSX right stick. Emulate sticks too: `/api/emu?psx=65535&lx=0&ly=128&rx=128&ry=255`
+(raw 0..255, center 128).
+The web page shows a PSX card with live pad state. Emulate without hardware:
+`GET /api/emu?psx=<16-bit active-low mask>` (cross = 0xBFFF).
+
+Knockoff/"DS2" pads: same protocol, digital mode (poll ID 0x41; 0x73 = analog
+mode still returns the same first two button bytes, which is all we read).
+ACK is ignored, which is what knockoffs usually need anyway. If the pad is not
+detected (`psx.present` stays false on the web page), check 3.3V/GND and the
+DATA/CMD lines first; if it still fails, slow the clock (raise the
+`delayMicroseconds(4)` in `psxTransfer()` to 10) and the ATT delay to 50 us.
+
+USB: device enumerates on the PC as CDC serial + HID; serial port is
 `/dev/ttyACM2` on this machine.
 
 ## PlatformIO functions
@@ -73,7 +116,8 @@ key <code>              # set key HID code, e.g. "key 44" or "key 0x2C"
 | Endpoint             | Purpose                                                                     |
 | -------------------- | --------------------------------------------------------------------------- |
 | `GET /`              | web UI (gzipped embedded assets)                                            |
-| `GET /api/status`    | JSON status incl.`joy:{up,down,left,right,fire}`, `key:{pressed,code,name}` |
+| `GET /api/status`    | JSON status incl. `joy:{...}`, `key:{pressed,code,name}`, `psx:{present,up,...,raw}` |
+| `GET /api/emu?...`   | emulate switches: `?up=1&fire=1&psx=<mask>&hat=<0..8>`; `?clear=1` back to physical pins |
 | `POST /api/settings` | hostname/ntp/tz/location                                                    |
 | `POST /api/wifi`     | `{"ssid","pass"}` then reboot                                               |
 | `GET /api/scan`      | wifi scan                                                                   |

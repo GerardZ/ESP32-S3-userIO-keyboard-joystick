@@ -318,6 +318,16 @@ webOnStatus(function (m) {
     setText("key-name", m.key.name || "-");
     setText("key-code", "0x" + ("0" + (m.key.code || 0).toString(16)).slice(-2).toUpperCase());
   }
+  if (m.psx) {
+    setText("psx-present", m.psx.present ? "YES" : "no");
+    setText("psx-analog", m.psx.analog ? "YES" : "no");
+    setText("psx-raw", "0x" + ("000" + (m.psx.raw || 0).toString(16)).slice(-4).toUpperCase());
+    setText("psx-lx", m.psx.lx); setText("psx-ly", m.psx.ly);
+    setText("psx-rx", m.psx.rx); setText("psx-ry", m.psx.ry);
+    const names = ["up", "down", "left", "right", "cross", "circle", "square",
+                   "triangle", "l1", "r1", "l2", "r2", "select", "start"];
+    for (const n of names) setSw("psx-" + n, !!m.psx[n]);
+  }
 });
 
 // key programmer: common HID keycodes + custom numeric code

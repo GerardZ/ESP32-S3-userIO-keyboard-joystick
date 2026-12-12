@@ -2,16 +2,23 @@
 """JoystickMonitor - small pygame GUI that lists joysticks and shows the
 selected one's live state (axes, buttons, hat/d-pad).
 
-Built to check the ESP32-S3 C64 joystick+key firmware: the ESP enumerates as
-a gamepad with 2 axes (X/Y), 1 button (fire) and 1 hat (directions).
+Built to check the ESP32-S3 firmware: the ESP enumerates as one gamepad with
+2 axes (X/Y), 1 hat (directions from the C64 stick or the PS2 d-pad) and 16
+buttons (btn0 = C64 fire, btn1..10 = PS2 pad: cross/circle/square/triangle/
+L1/R1/L2/R2/select/start).
 
 Usage:  python3 joystick_monitor.py
 Controls: LEFT/RIGHT or click a device in the list to switch joystick,
           R rescan, ESC quit.
 """
+import os
 import pygame
 
-WIDTH, HEIGHT = 640, 580
+# deliver joystick events even when the window is not focused (SDL default
+# drops them otherwise, which made the monitor freeze on focus loss)
+os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+
+WIDTH, HEIGHT = 640, 640
 FPS = 60
 BG = (11, 14, 20)        # window background (outer bezel)
 CARD = (20, 26, 38)      # card fill
@@ -94,11 +101,28 @@ def draw_hat_grid(cx, cy, hat, cw=64, ch=40, gap=8):
     return x0, y0, w, h  # matrix bounds, for placing fire/xy below
 
 
-def draw_fire(x, y, w, pressed, h=28):
-    pygame.draw.rect(screen, ACC if pressed else CELL_OFF, (x, y, w, h), border_radius=8)
-    pygame.draw.rect(screen, ACC if pressed else CARD_EDGE, (x, y, w, h), 1, border_radius=8)
-    label = font.render("FIRE" + ("  PRESSED" if pressed else ""), True, ACC if pressed else DIM)
-    screen.blit(label, (x + (w - label.get_width()) // 2, y + (h - label.get_height()) // 2))
+# button names on the ESP's merged gamepad report: 0 = C64 fire, 1..10 = PS2 pad
+BTN_NAMES = ["FIRE", "X", "O", "SQ", "TR", "L1", "R1", "L2", "R2", "SEL", "START",
+             "ANALOG", "L3", "R3"]
+
+
+def draw_buttons(cx, y, n, get_btn, per_row=6, cw=88, ch=30, gap=8):
+    """Grid of named rounded button cells, centered; returns bottom y."""
+    rows = (n + per_row - 1) // per_row
+    w = min(n, per_row) * cw + (min(n, per_row) - 1) * gap
+    x0 = cx - w // 2
+    for b in range(n):
+        col = b % per_row
+        row = b // per_row
+        x = x0 + col * (cw + gap)
+        yy = y + row * (ch + gap)
+        pressed = get_btn(b)
+        name = BTN_NAMES[b] if b < len(BTN_NAMES) else "btn%d" % b
+        pygame.draw.rect(screen, ACC if pressed else CELL_OFF, (x, yy, cw, ch), border_radius=8)
+        pygame.draw.rect(screen, ACC if pressed else CARD_EDGE, (x, yy, cw, ch), 1, border_radius=8)
+        label = font.render(name, True, ACC if pressed else DIM)
+        screen.blit(label, (x + (cw - label.get_width()) // 2, yy + (ch - label.get_height()) // 2))
+    return y + rows * ch + (rows - 1) * gap
 
 
 def draw_xy(cx, cy, ax, ay, size=120):
@@ -111,7 +135,8 @@ def draw_xy(cx, cy, ax, ay, size=120):
     dx = x0 + int((ax + 1) / 2 * (size - 12)) + 6
     dy = y0 + int((ay + 1) / 2 * (size - 12)) + 6
     pygame.draw.circle(screen, ACC, (dx, dy), 6)
-    text("X %+.2f  Y %+.2f" % (ax, ay), x0, y0 + size + 6, DIM)
+    lab = font.render("X %+.2f  Y %+.2f" % (ax, ay), True, DIM)
+    screen.blit(lab, (cx - lab.get_width() // 2, y0 + size + 6))
 
 
 def handle_event(ev):
@@ -200,14 +225,21 @@ def main():
                  STATUS_CARD[0] + 12, STATUS_CARD[1] + 26, ACC)
             # centered 3x3 state matrix
             cx = STATUS_CARD[0] + STATUS_CARD[2] // 2
-            mx, my, mw, mh = draw_hat_grid(cx, STATUS_CARD[1] + 134, j.get_hat(0))
-            # fire bar: full width of the matrix, directly under it
-            fire_y = my + mh + 10
-            draw_fire(mx, fire_y, mw, j.get_button(0) if j.get_numbuttons() else False)
-            # analog XY pad centered under the fire bar
-            ax = j.get_axis(0) if j.get_numaxes() > 0 else 0.0
-            ay = j.get_axis(1) if j.get_numaxes() > 1 else 0.0
-            draw_xy(cx, fire_y + 28 + 10 + 60, ax, ay)
+            mx, my, mw, mh = draw_hat_grid(cx, STATUS_CARD[1] + 130, j.get_hat(0))
+            # buttons (C64 fire + PS2 pad) in a centered grid under the matrix
+            btn_y = my + mh + 10
+            btn_bottom = draw_buttons(cx, btn_y, j.get_numbuttons(), j.get_button)
+            # analog XY pads under the buttons: left stick = axes 0/1, right stick = axes 2/3
+            ypad = btn_bottom + 10
+            na = j.get_numaxes()
+            lx = j.get_axis(0) if na > 0 else 0.0
+            ly = j.get_axis(1) if na > 1 else 0.0
+            rx = j.get_axis(2) if na > 2 else 0.0
+            ry = j.get_axis(3) if na > 3 else 0.0
+            draw_xy(cx - 65, ypad + 55, lx, ly, size=110)
+            text("L", cx - 65, ypad - 2, DIM)
+            draw_xy(cx + 65, ypad + 55, rx, ry, size=110)
+            text("R", cx + 65, ypad - 2, DIM)
         text("last event: " + last_event, STATUS_CARD[0] + 12, STATUS_CARD[1] + STATUS_CARD[3] - 24, DIM)
         pygame.display.flip()
         clock.tick(FPS)

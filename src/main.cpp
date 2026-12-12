@@ -23,6 +23,11 @@ static const uint8_t PIN_JOY_LEFT  = 6;
 static const uint8_t PIN_JOY_RIGHT = 7;
 static const uint8_t PIN_JOY_FIRE  = 8;
 static const uint8_t PIN_KEY       = 9;   // programmable key switch (default: space)
+// PlayStation (PSX/DualShock) controller, 4-wire clocked serial (ACK not wired):
+static const uint8_t PIN_PSX_CLK   = 10;
+static const uint8_t PIN_PSX_ATT   = 11;  // chip select, active low
+static const uint8_t PIN_PSX_CMD   = 12;  // open-drain, ESP -> pad
+static const uint8_t PIN_PSX_DATA  = 13;  // open-drain, pad -> ESP
 static const uint8_t PIN_LED       = 48;  // onboard RGB LED (activity)
 
 // ---------- HID composite descriptor: keyboard (report 1) + gamepad (report 2) ----------
@@ -67,16 +72,13 @@ static const uint8_t hid_report_desc[] = {
   0xA1, 0x01,        // Collection (Application)
   0x85, 0x02,        //   Report ID (2)
   0x05, 0x09,        //   Usage Page (Buttons)
-  0x19, 0x01,        //   Usage Minimum (Button 1 = fire)
-  0x29, 0x01,        //   Usage Maximum (1)
+  0x19, 0x01,        //   Usage Minimum (Button 1)
+  0x29, 0x10,        //   Usage Maximum (16: btn1=fire, btn2..=PSX pad)
   0x15, 0x00,        //   Logical Minimum (0)
   0x25, 0x01,        //   Logical Maximum (1)
   0x75, 0x01,        //   Report Size (1)
-  0x95, 0x01,        //   Report Count (1)
-  0x81, 0x02,        //   Input (fire button)
-  0x95, 0x07,        //   Report Count (7)
-  0x75, 0x01,        //   Report Size (1)
-  0x81, 0x01,        //   Input (Const, pad to byte)
+  0x95, 0x10,        //   Report Count (16)
+  0x81, 0x02,        //   Input (16 buttons, 2 bytes)
   0x05, 0x01,        //   Usage Page (Generic Desktop)
   0x09, 0x39,        //   Usage (Hat switch)
   0x15, 0x01,        //   Logical Minimum (1)
@@ -92,11 +94,13 @@ static const uint8_t hid_report_desc[] = {
   0x81, 0x01,        //   Input (Const, pad to byte)
   0x09, 0x30,        //   Usage (X)
   0x09, 0x31,        //   Usage (Y)
+  0x09, 0x32,        //   Usage (Z)    - PSX right stick X
+  0x09, 0x35,        //   Usage (Rz)   - PSX right stick Y
   0x15, 0x81,        //   Logical Minimum (-127)
   0x25, 0x7F,        //   Logical Maximum (127)
   0x75, 0x08,        //   Report Size (8)
-  0x95, 0x02,        //   Report Count (2)
-  0x81, 0x02,        //   Input (X, Y)
+  0x95, 0x04,        //   Report Count (4)
+  0x81, 0x02,        //   Input (X, Y, Z, Rz)
   0xC0               // End Collection
 };
 
@@ -105,7 +109,7 @@ static Adafruit_USBD_HID usbHid(hid_report_desc, sizeof(hid_report_desc),
 
 // report layouts
 struct KbdReport { uint8_t modifier; uint8_t reserved; uint8_t keys[6]; };
-struct JoyReport { uint8_t buttons; uint8_t hat; int8_t x; int8_t y; };
+struct JoyReport { uint16_t buttons; uint8_t hat; int8_t x; int8_t y; int8_t z; int8_t rz; };
 
 // ---------- programmable key (NVS persisted HID keycode) ----------
 static Preferences keyPrefs;
@@ -138,6 +142,104 @@ static bool sUp, sDown, sLeft, sRight, sFire, sKey;
 static bool rawUp, rawDown, rawLeft, rawRight, rawFire, rawKey;
 static unsigned long lastChange = 0;
 
+// ---------- PlayStation controller (PSX) ----------
+// Bit-banged clocked serial, LSB first, ~125 kHz. CMD/DATA are open-drain:
+// drive low = OUTPUT/LOW, release = INPUT_PULLUP. ACK line not connected.
+static bool psxPresent = false;
+static bool psxAnalog = false;   // pad in analog mode (0x73) -> sticks valid
+static uint16_t psxBtns = 0xFFFF;  // raw, active low
+static uint8_t psxLX = 0x80, psxLY = 0x80, psxRX = 0x80, psxRY = 0x80;  // raw 0..255, center 0x80
+static bool emuPsxOn = false;
+static uint16_t emuPsxBtns = 0xFFFF;
+static uint8_t emuPsxLX = 0x80, emuPsxLY = 0x80, emuPsxRX = 0x80, emuPsxRY = 0x80;
+
+// PSX digital button bits (active low) in the 16-bit word:
+// lo: 0 select, 1 L3, 2 R3, 3 start, 4 up, 5 right, 6 down, 7 left
+// hi: 0 L2, 1 R2, 2 L1, 3 R1, 4 triangle, 5 circle, 6 cross, 7 square
+#define PSX_L3       0x0002
+#define PSX_R3       0x0004
+#define PSX_SELECT   0x0001
+#define PSX_START    0x0008
+#define PSX_UP       0x0010
+#define PSX_RIGHT    0x0020
+#define PSX_DOWN     0x0040
+#define PSX_LEFT     0x0080
+#define PSX_L2       0x0100
+#define PSX_R2       0x0200
+#define PSX_L1       0x0400
+#define PSX_R1       0x0800
+#define PSX_TRIANGLE 0x1000
+#define PSX_CIRCLE   0x2000
+#define PSX_CROSS    0x4000
+#define PSX_SQUARE   0x8000
+
+static void psxCmdRelease() { pinMode(PIN_PSX_CMD, INPUT_PULLUP); }
+static void psxCmdLow() { pinMode(PIN_PSX_CMD, OUTPUT); digitalWrite(PIN_PSX_CMD, LOW); }
+
+static uint8_t psxTransfer(uint8_t out) {
+  uint8_t in = 0;
+  for (int b = 0; b < 8; b++) {
+    if (out & (1 << b)) psxCmdRelease(); else psxCmdLow();
+    digitalWrite(PIN_PSX_CLK, LOW);
+    delayMicroseconds(4);
+    pinMode(PIN_PSX_DATA, INPUT_PULLUP);
+    if (digitalRead(PIN_PSX_DATA) == HIGH) in |= (1 << b);  // active low
+    digitalWrite(PIN_PSX_CLK, HIGH);
+    delayMicroseconds(4);
+  }
+  return in;
+}
+
+static void psxPoll() {
+  pinMode(PIN_PSX_CLK, OUTPUT);
+  digitalWrite(PIN_PSX_CLK, HIGH);
+  psxCmdRelease();
+  pinMode(PIN_PSX_ATT, OUTPUT);
+  digitalWrite(PIN_PSX_ATT, LOW);
+  delayMicroseconds(20);
+  psxTransfer(0x01);          // "hello"
+  uint8_t id = psxTransfer(0x42);  // poll
+  psxTransfer(0x00);          // mode/rumble
+  uint8_t lo = psxTransfer(0x00);
+  uint8_t hi = psxTransfer(0x00);
+  uint8_t rsx = 0x80, rsy = 0x80, lsx = 0x80, lsy = 0x80;
+  if (id == 0x73) {           // analog mode: 4 more bytes = right stick X/Y, left stick X/Y
+    rsx = psxTransfer(0x00);
+    rsy = psxTransfer(0x00);
+    lsx = psxTransfer(0x00);
+    lsy = psxTransfer(0x00);
+  }
+  digitalWrite(PIN_PSX_ATT, HIGH);
+  psxCmdRelease();
+  if (id == 0xFF) { psxPresent = false; psxAnalog = false; psxBtns = 0xFFFF; return; }
+  // first time we see the pad, switch it into analog mode (0x43 0x01)
+  static bool psxConfigured = false;
+  if (!psxConfigured) {
+    psxConfigured = true;
+    digitalWrite(PIN_PSX_ATT, LOW);
+    delayMicroseconds(20);
+    psxTransfer(0x01);
+    psxTransfer(0x43);
+    psxTransfer(0x01);  // analog mode on
+    psxTransfer(0x00);
+    psxTransfer(0x00);
+    psxTransfer(0x00);
+    psxTransfer(0x00);
+    digitalWrite(PIN_PSX_ATT, HIGH);
+    psxCmdRelease();
+  }
+  psxPresent = true;
+  psxAnalog = (id == 0x73);
+  psxBtns = (uint16_t)lo | ((uint16_t)hi << 8);
+  psxLX = lsx; psxLY = lsy; psxRX = rsx; psxRY = rsy;
+}
+
+// PSX button (active-high) or 0
+static bool psxDown(uint16_t mask) {
+  uint16_t raw = emuPsxOn ? emuPsxBtns : psxBtns;
+  return (raw & mask) == 0;  // active low
+}
+
 // ---------- emulation override (for debugging without hardware) ----------
 // WS {"cmd":"emu","v":{"up":true,"fire":true,...}} or GET /api/emu?fire=1&up=1
 // GET /api/emu?clear=1 (or {"cmd":"emu","v":"clear"}) returns to physical pins.
@@ -146,7 +248,7 @@ static bool emuUp, emuDown, emuLeft, emuRight, emuFire, emuKey;
 static bool emuHatOn = false;
 static uint8_t emuHat = 0;  // raw hat override 0..8 (0 = neutral)
 
-static void emuReset() { emuUp = emuDown = emuLeft = emuRight = emuFire = emuKey = false; emuHatOn = false; }
+static void emuReset() { emuUp = emuDown = emuLeft = emuRight = emuFire = emuKey = false; emuHatOn = false; emuPsxOn = false; emuPsxBtns = 0xFFFF; emuPsxLX = emuPsxLY = emuPsxRX = emuPsxRY = 0x80; }
 
 static void applyEmu(const String &k, bool v) {
   if (k == "up") emuUp = v; else if (k == "down") emuDown = v;
@@ -175,15 +277,50 @@ static uint8_t hatValue() {
 // stays busy right after a send, so back-to-back sendReport() calls would
 // silently drop the second report.
 static KbdReport pendK = { 0, 0, { 0, 0, 0, 0, 0, 0 } };
-static JoyReport pendJ = { 0, 0, 0, 0 };
+static JoyReport pendJ = { 0, 0, 0, 0, 0, 0 };
 static bool pendKSet = false, pendJSet = false;
 
 static void sendReports(bool force) {
   KbdReport k = { 0, 0, { 0, 0, 0, 0, 0, 0 } };
   if (sKey) k.keys[0] = keyCode;
-  JoyReport j = { (uint8_t)(sFire ? 1 : 0), hatValue(),
-                  (int8_t)(sLeft ? -127 : (sRight ? 127 : 0)),
-                  (int8_t)(sUp ? -127 : (sDown ? 127 : 0)) };
+  // buttons: bit0 = C64 fire, bits 1..10 = PSX pad
+  uint16_t btns = sFire ? 1 : 0;
+  if (psxDown(PSX_CROSS))    btns |= 1 << 1;
+  if (psxDown(PSX_CIRCLE))   btns |= 1 << 2;
+  if (psxDown(PSX_SQUARE))   btns |= 1 << 3;
+  if (psxDown(PSX_TRIANGLE)) btns |= 1 << 4;
+  if (psxDown(PSX_L1))       btns |= 1 << 5;
+  if (psxDown(PSX_R1))       btns |= 1 << 6;
+  if (psxDown(PSX_L2))       btns |= 1 << 7;
+  if (psxDown(PSX_R2))       btns |= 1 << 8;
+  if (psxDown(PSX_SELECT))   btns |= 1 << 9;
+  if (psxDown(PSX_START))    btns |= 1 << 10;
+  if (psxDown(PSX_L3))       btns |= 1 << 12;
+  if (psxDown(PSX_R3))       btns |= 1 << 13;
+  if (emuPsxOn || psxAnalog)  btns |= 1 << 11;  // "analog" light/state
+  // hat: C64 stick if moved, else PSX d-pad
+  uint8_t hat = hatValue();
+  if (hat == 0) {
+    bool u = psxDown(PSX_UP), d = psxDown(PSX_DOWN),
+         l = psxDown(PSX_LEFT), r = psxDown(PSX_RIGHT);
+    if (u && l) hat = 8; else if (u && r) hat = 2; else if (d && l) hat = 6;
+    else if (d && r) hat = 4; else if (u) hat = 1; else if (r) hat = 3;
+    else if (d) hat = 5; else if (l) hat = 7;
+  }
+  // X/Y = PSX left stick when the pad is in analog mode, else C64 digital;
+  // Z/Rz = PSX right stick (centered 0 when absent)
+  int8_t ax, ay, az, arz;
+  if (emuPsxOn || (psxPresent && psxAnalog)) {  // pad present with valid sticks
+    ax = (int8_t)((emuPsxOn ? emuPsxLX : psxLX) - 128);
+    ay = (int8_t)((emuPsxOn ? emuPsxLY : psxLY) - 128);
+    az = (int8_t)((emuPsxOn ? emuPsxRX : psxRX) - 128);
+    arz = (int8_t)((emuPsxOn ? emuPsxRY : psxRY) - 128);
+  } else {
+    ax = (int8_t)(sLeft ? -127 : (sRight ? 127 : 0));
+    ay = (int8_t)(sUp ? -127 : (sDown ? 127 : 0));
+    az = 0; arz = 0;
+  }
+  JoyReport j = { btns, hat, ax, ay, az, arz };
   static KbdReport lastK; static JoyReport lastJ; static bool first = true;
   if (force || first || memcmp(&k, &lastK, sizeof k) != 0) { pendK = k; pendKSet = true; }
   if (force || first || memcmp(&j, &lastJ, sizeof j) != 0) { pendJ = j; pendJSet = true; }
@@ -258,6 +395,10 @@ void setup() {
   pinMode(PIN_JOY_RIGHT, INPUT_PULLUP);
   pinMode(PIN_JOY_FIRE, INPUT_PULLUP);
   pinMode(PIN_KEY, INPUT_PULLUP);
+  pinMode(PIN_PSX_CLK, OUTPUT); digitalWrite(PIN_PSX_CLK, HIGH);
+  pinMode(PIN_PSX_ATT, OUTPUT); digitalWrite(PIN_PSX_ATT, HIGH);
+  psxCmdRelease();
+  pinMode(PIN_PSX_DATA, INPUT_PULLUP);
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, LOW);
 
@@ -281,6 +422,11 @@ void setup() {
       for (auto k : ks)
         if (req->hasParam(k)) applyEmu(k, req->getParam(k)->value() == "1");
       if (req->hasParam("hat")) { emuHatOn = true; emuHat = req->getParam("hat")->value().toInt() & 0xF; }
+      if (req->hasParam("psx")) { emuPsxOn = true; emuPsxBtns = req->getParam("psx")->value().toInt() & 0xFFFF; }
+      if (req->hasParam("lx")) { emuPsxOn = true; emuPsxLX = req->getParam("lx")->value().toInt() & 0xFF; }
+      if (req->hasParam("ly")) { emuPsxOn = true; emuPsxLY = req->getParam("ly")->value().toInt() & 0xFF; }
+      if (req->hasParam("rx")) { emuPsxOn = true; emuPsxRX = req->getParam("rx")->value().toInt() & 0xFF; }
+      if (req->hasParam("ry")) { emuPsxOn = true; emuPsxRY = req->getParam("ry")->value().toInt() & 0xFF; }
     }
     sendReports(true);
     req->send(200, "application/json", webStatusJson());
@@ -300,8 +446,14 @@ void setup() {
         emuReset();  // each command sets the full emulated state
         JsonObject o = v.as<JsonObject>();
         for (JsonPair kv : o) {
-          if (String(kv.key().c_str()) == "hat") { emuHatOn = true; emuHat = kv.value().as<int>() & 0xF; }
-          else applyEmu(kv.key().c_str(), kv.value().as<bool>());
+          String key = kv.key().c_str();
+          if (key == "hat") { emuHatOn = true; emuHat = kv.value().as<int>() & 0xF; }
+          else if (key == "psx") { emuPsxOn = true; emuPsxBtns = kv.value().as<int>() & 0xFFFF; }
+          else if (key == "lx") { emuPsxOn = true; emuPsxLX = kv.value().as<int>() & 0xFF; }
+          else if (key == "ly") { emuPsxOn = true; emuPsxLY = kv.value().as<int>() & 0xFF; }
+          else if (key == "rx") { emuPsxOn = true; emuPsxRX = kv.value().as<int>() & 0xFF; }
+          else if (key == "ry") { emuPsxOn = true; emuPsxRY = kv.value().as<int>() & 0xFF; }
+          else applyEmu(key, kv.value().as<bool>());
         }
       }
       sendReports(true);
@@ -337,6 +489,21 @@ void setup() {
     key["code"] = keyCode;
     key["name"] = keyName(keyCode);
     o["keycode"] = keyCode;
+    JsonObject psx = o["psx"].to<JsonObject>();
+    psx["present"] = emuPsxOn || psxPresent;
+    psx["up"] = psxDown(PSX_UP); psx["down"] = psxDown(PSX_DOWN);
+    psx["left"] = psxDown(PSX_LEFT); psx["right"] = psxDown(PSX_RIGHT);
+    psx["cross"] = psxDown(PSX_CROSS); psx["circle"] = psxDown(PSX_CIRCLE);
+    psx["square"] = psxDown(PSX_SQUARE); psx["triangle"] = psxDown(PSX_TRIANGLE);
+    psx["l1"] = psxDown(PSX_L1); psx["r1"] = psxDown(PSX_R1);
+    psx["l2"] = psxDown(PSX_L2); psx["r2"] = psxDown(PSX_R2);
+    psx["select"] = psxDown(PSX_SELECT); psx["start"] = psxDown(PSX_START);
+    psx["raw"] = emuPsxOn ? emuPsxBtns : psxBtns;
+    psx["analog"] = emuPsxOn || psxAnalog;
+    psx["lx"] = emuPsxOn ? emuPsxLX : psxLX;
+    psx["ly"] = emuPsxOn ? emuPsxLY : psxLY;
+    psx["rx"] = emuPsxOn ? emuPsxRX : psxRX;
+    psx["ry"] = emuPsxOn ? emuPsxRY : psxRY;
   });
 }
 
@@ -345,6 +512,13 @@ void loop() {
   handleSerial();
   pollSwitches();
   pumpReports();
+  // poll the PSX pad at ~50 Hz (each poll blocks ~1 ms while bit-banging)
+  static unsigned long lastPsx = 0;
+  if (!emuPsxOn && millis() - lastPsx >= 20) {
+    lastPsx = millis();
+    psxPoll();
+    sendReports(false);
+  }
   // re-send reports every second so a host that enumerated after boot gets state
   static unsigned long lastResend = 0;
   if (millis() - lastResend >= 1000) {
