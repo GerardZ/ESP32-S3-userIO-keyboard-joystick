@@ -11,13 +11,16 @@ Controls: LEFT/RIGHT or click a device in the list to switch joystick,
 """
 import pygame
 
-WIDTH, HEIGHT = 640, 480
+WIDTH, HEIGHT = 640, 580
 FPS = 60
-BG = (11, 14, 20)
+BG = (11, 14, 20)        # window background (outer bezel)
+CARD = (20, 26, 38)      # card fill
+CARD_EDGE = (42, 52, 70) # card border
 FG = (223, 230, 240)
 DIM = (139, 150, 168)
-ACC = (53, 208, 127)
-PRESS = (53, 208, 127)
+ACC = (53, 208, 127)     # accent / pressed
+CELL_OFF = (13, 17, 25)
+PRESS = ACC
 
 pygame.init()
 pygame.display.set_caption("JoystickMonitor")
@@ -29,6 +32,16 @@ big = pygame.font.SysFont("monospace", 20, bold=True)
 joysticks = {}   # index -> pygame.joystick.Joystick
 selected = None  # index
 last_event = "-"  # last raw joystick event, for debugging
+list_top = 0      # y of first device row (for click selection)
+
+# layout
+MARGIN = 10
+PANEL = (MARGIN, MARGIN, WIDTH - 2 * MARGIN, HEIGHT - 2 * MARGIN)
+TITLE_CARD = (16, 16, WIDTH - 32, 44)
+DEV_CARD = (16, 68, WIDTH - 32, 66)
+DEV_LIST_TOP = 96
+STATUS_CARD = (16, 142, WIDTH - 32, HEIGHT - 158)
+
 
 def rescan():
     global selected
@@ -49,47 +62,60 @@ def text(s, x, y, color=FG, f=font):
     screen.blit(f.render(s, True, color), (x, y))
 
 
-def draw_bar(x, y, w, label, value, vmin=-1.0, vmax=1.0):
-    text(label, x, y)
-    bx, bw = x + 60, w - 60
-    pygame.draw.rect(screen, (13, 17, 25), (bx, y + 4, bw, 12))
-    mid = bx + int(bw * (0 - vmin) / (vmax - vmin))
-    pygame.draw.line(screen, DIM, (mid, y + 3), (mid, y + 17))
-    pos = bx + int(bw * (value - vmin) / (vmax - vmin))
-    pos = max(bx, min(bx + bw, pos))
-    pygame.draw.rect(screen, ACC, (pos - 2, y + 3, 4, 14))
-    text("%+.2f" % value, bx + bw + 6, y, DIM)
+def card(rect, title=None):
+    pygame.draw.rect(screen, CARD, rect, border_radius=10)
+    pygame.draw.rect(screen, CARD_EDGE, rect, 1, border_radius=10)
+    if title:
+        text(title, rect[0] + 12, rect[1] + 8, DIM)
 
 
-def draw_hat(cx, cy, hat):
-    # hat is an (x, y) tuple from pygame: -1/0/1 per axis, (0,0) = neutral.
-    # NOTE: in the tuple y=+1 means UP (verified against the ESP), so the
-    # grid below is laid out with +y at the top.
-    cells = {(0, 1): "UP", (1, 0): "RIGHT", (0, -1): "DOWN", (-1, 0): "LEFT",
-             (1, 1): "UR", (-1, 1): "UL", (1, -1): "DR", (-1, -1): "DL"}
-    on = set()
-    if hat and (hat[0] or hat[1]):
-        on.add((hat[0], hat[1]))
+# 3x3 matrix: (col, row) -> label; hat tuple (x,y), y=+1 means UP
+CELLS = {(1, 0): "UP", (0, 1): "LEFT", (2, 1): "RIGHT", (1, 2): "DOWN",
+         (0, 0): "UL", (2, 0): "UR", (0, 2): "DL", (2, 2): "DR", (1, 1): "MID"}
+
+
+def draw_hat_grid(cx, cy, hat, cw=64, ch=40, gap=8):
+    """Centered 3x3 matrix of equal rounded cells; MID lights when neutral."""
     neutral = not (hat and (hat[0] or hat[1]))
-    for (dx, dy), name in cells.items():
-        x = cx + dx * 46
-        y = cy - dy * 30  # screen y grows downward; hat +y is up
-        active = (dx, dy) in on
-        col = PRESS if active else (13, 17, 25)
-        pygame.draw.rect(screen, col, (x - 20, y - 12, 40, 24), border_radius=5)
-        pygame.draw.rect(screen, ACC if active else (42, 52, 70),
-                         (x - 20, y - 12, 40, 24), 1, border_radius=5)
-        text(name, x - 12, y - 7, ACC if active else DIM)
-    # center cell: lights up in the middle (neutral) position
-    pygame.draw.rect(screen, PRESS if neutral else (13, 17, 25),
-                     (cx - 20, cy - 12, 40, 24), border_radius=5)
-    pygame.draw.rect(screen, ACC if neutral else (42, 52, 70),
-                     (cx - 20, cy - 12, 40, 24), 1, border_radius=5)
-    text("MID", cx - 12, cy - 7, ACC if neutral else DIM)
+    # hat tuple (x, y): x=-1/0/1 left..right, y=+1 is up -> (col,row), row 0 at top
+    on = None if neutral else (1 + hat[0], 1 - hat[1])
+    w = 3 * cw + 2 * gap
+    h = 3 * ch + 2 * gap
+    x0 = cx - w // 2
+    y0 = cy - h // 2
+    for (col, row), name in CELLS.items():
+        x = x0 + col * (cw + gap)
+        y = y0 + row * (ch + gap)
+        active = (on is not None and (col, row) == on) or (on is None and name == "MID")
+        pygame.draw.rect(screen, ACC if active else CELL_OFF, (x, y, cw, ch), border_radius=8)
+        pygame.draw.rect(screen, ACC if active else CARD_EDGE, (x, y, cw, ch), 1, border_radius=8)
+        label = font.render(name, True, ACC if active else DIM)
+        screen.blit(label, (x + (cw - label.get_width()) // 2, y + (ch - label.get_height()) // 2))
+    return x0, y0, w, h  # matrix bounds, for placing fire/xy below
+
+
+def draw_fire(x, y, w, pressed, h=28):
+    pygame.draw.rect(screen, ACC if pressed else CELL_OFF, (x, y, w, h), border_radius=8)
+    pygame.draw.rect(screen, ACC if pressed else CARD_EDGE, (x, y, w, h), 1, border_radius=8)
+    label = font.render("FIRE" + ("  PRESSED" if pressed else ""), True, ACC if pressed else DIM)
+    screen.blit(label, (x + (w - label.get_width()) // 2, y + (h - label.get_height()) // 2))
+
+
+def draw_xy(cx, cy, ax, ay, size=120):
+    """Centered analog XY pad; ax/ay in -1..1, ay=-1 is up."""
+    x0, y0 = cx - size // 2, cy - size // 2
+    pygame.draw.rect(screen, CELL_OFF, (x0, y0, size, size), border_radius=10)
+    pygame.draw.rect(screen, CARD_EDGE, (x0, y0, size, size), 1, border_radius=10)
+    pygame.draw.line(screen, CARD_EDGE, (cx, y0 + 4), (cx, y0 + size - 4))
+    pygame.draw.line(screen, CARD_EDGE, (x0 + 4, cy), (x0 + size - 4, cy))
+    dx = x0 + int((ax + 1) / 2 * (size - 12)) + 6
+    dy = y0 + int((ay + 1) / 2 * (size - 12)) + 6
+    pygame.draw.circle(screen, ACC, (dx, dy), 6)
+    text("X %+.2f  Y %+.2f" % (ax, ay), x0, y0 + size + 6, DIM)
 
 
 def handle_event(ev):
-    global selected, last_event
+    global selected, last_event, list_top
     if ev.type == pygame.QUIT:
         return False
     elif ev.type == pygame.KEYDOWN:
@@ -119,15 +145,14 @@ def handle_event(ev):
         except Exception:
             pass  # never let one bad event kill the loop
     elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
-        # click a device row in the list (rows start at y=70, 22px each)
-        idx = (ev.pos[1] - 70) // 22
+        idx = (ev.pos[1] - list_top) // 22
         if idx in joysticks:
             selected = idx
     return True
 
 
 def main():
-    global selected
+    global selected, list_top
     rescan()
     running = True
     while running:
@@ -140,43 +165,50 @@ def main():
         pygame.event.pump()
 
         screen.fill(BG)
-        text("JoystickMonitor", 16, 12, ACC, big)
-        text("LEFT/RIGHT or click: select   R: rescan   ESC: quit", 16, 40, DIM)
+        # outer rounded bezel around the whole window
+        pygame.draw.rect(screen, CARD, PANEL, border_radius=16)
+        pygame.draw.rect(screen, CARD_EDGE, PANEL, 2, border_radius=16)
 
+        # full-width title card
+        card(TITLE_CARD)
+        text("JoystickMonitor", TITLE_CARD[0] + 12, TITLE_CARD[1] + 10, ACC, big)
+        hint = "R: rescan  ESC: quit"
+        r = font.render(hint, True, DIM)
+        screen.blit(r, (TITLE_CARD[0] + TITLE_CARD[2] - r.get_width() - 12,
+                        TITLE_CARD[1] + TITLE_CARD[3] // 2 - r.get_height() // 2))
+
+        # full-width device selection card
+        card(DEV_CARD, "DEVICE")
+        list_top = DEV_LIST_TOP
         if not joysticks:
-            text("no joystick found - plug one in (ESP32 on USB)", 16, 100, DIM)
+            text("no joystick found - plug one in (ESP32 on USB)", DEV_CARD[0] + 12, list_top, DIM)
         else:
-            y = 70
+            y = list_top
             for i in sorted(joysticks):
                 j = joysticks[i]
                 mark = ">>" if i == selected else "  "
                 col = ACC if i == selected else FG
-                text("%s [%d] %s" % (mark, i, j.get_name()[:52]), 16, y, col)
+                text("%s [%d] %s" % (mark, i, j.get_name()[:56]), DEV_CARD[0] + 12, y, col)
                 y += 22
 
+        # full-width joystick status card
+        card(STATUS_CARD, "JOYSTICK STATUS")
         j = joysticks.get(selected)
         if j:
-            text("selected: %s" % j.get_name(), 16, 160, ACC)
-            text("axes: %d   buttons: %d   hats: %d"
-                 % (j.get_numaxes(), j.get_numbuttons(), j.get_numhats()), 16, 184, DIM)
-            ay = 214
-            for a in range(j.get_numaxes()):
-                draw_bar(16, ay, 300, "axis%d" % a, j.get_axis(a))
-                ay += 26
-            by = 214
-            for b in range(j.get_numbuttons()):
-                pressed = j.get_button(b)
-                pygame.draw.rect(screen, PRESS if pressed else (13, 17, 25),
-                                 (340, by, 120, 22), border_radius=5)
-                pygame.draw.rect(screen, ACC if pressed else (42, 52, 70),
-                                 (340, by, 120, 22), 1, border_radius=5)
-                text("btn%d %s" % (b, "PRESSED" if pressed else ""), 348, by + 3,
-                     ACC if pressed else DIM)
-                by += 28
-            for h in range(j.get_numhats()):
-                text("hat%d" % h, 500, 214, DIM)
-                draw_hat(536, 280, j.get_hat(h))
-        text("last event: " + last_event, 16, HEIGHT - 24, DIM)
+            text("%s  (ax %d btn %d hat %d)"
+                 % (j.get_name()[:44], j.get_numaxes(), j.get_numbuttons(), j.get_numhats()),
+                 STATUS_CARD[0] + 12, STATUS_CARD[1] + 26, ACC)
+            # centered 3x3 state matrix
+            cx = STATUS_CARD[0] + STATUS_CARD[2] // 2
+            mx, my, mw, mh = draw_hat_grid(cx, STATUS_CARD[1] + 134, j.get_hat(0))
+            # fire bar: full width of the matrix, directly under it
+            fire_y = my + mh + 10
+            draw_fire(mx, fire_y, mw, j.get_button(0) if j.get_numbuttons() else False)
+            # analog XY pad centered under the fire bar
+            ax = j.get_axis(0) if j.get_numaxes() > 0 else 0.0
+            ay = j.get_axis(1) if j.get_numaxes() > 1 else 0.0
+            draw_xy(cx, fire_y + 28 + 10 + 60, ax, ay)
+        text("last event: " + last_event, STATUS_CARD[0] + 12, STATUS_CARD[1] + STATUS_CARD[3] - 24, DIM)
         pygame.display.flip()
         clock.tick(FPS)
     pygame.quit()
