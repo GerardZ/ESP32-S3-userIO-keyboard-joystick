@@ -30,15 +30,12 @@ All switches are simple **connect-to-GND** (internal pull-ups, active low):
 
 
 
-![](assets/20261212_133941_C64_Joyystick_II.png)
 
 ![](assets/20261212_140120_C64_Joyystick_III.jpeg)
 
 
-![](assets/20261212_133941_C64_Joyystick_I.jpeg)
-
-
 One joystick only for now (enough free pins, but one is enough per the C64 port
+
 in use). USB: device enumerates on the PC as CDC serial + HID; serial port is
 `/dev/ttyACM2` on this machine.
 
