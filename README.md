@@ -2,10 +2,14 @@
 
 ESP32-S3 that enumerates over USB as a composite HID device:
 
-- **Gamepad** (report ID 2): C64-style digital joystick — hat switch for
-  up/down/left/right (+diagonals), 1 button for fire, X/Y axes mirror left/right.
+- **Two gamepads** (the PC sees `/dev/input/js0` and `js1`):
+  - js0 = PSX pad (report ID 2, own HID interface): 16 buttons, hat from the
+    d-pad, 4 axes (left stick X/Y, right stick Z/Rz)
+  - js1 = C64 stick (report ID 3, second HID interface): hat, 1 fire button,
+    X/Y axes mirror left/right
 - **Keyboard** (report ID 1): one programmable key, a plain switch to GND.
-  Default HID keycode is **Space** (0x2C).
+  Default HID keycode is **Space** (0x2C). The key switch is also mirrored as
+  gamepad button 15 (index 14, "KEY") so the monitor can show it.
 
 Configuration (WiFi, hostname, timezone, key assignment, OTA) via web page at
 `http://c64io.local/` (or the portal AP `c64io` at 192.168.4.1 when no WiFi is
@@ -62,10 +66,11 @@ Knockoff pads labeled with SPI-style names map 1:1: **SCLK**=CLK (GPIO 10),
 (GPIO 13, pad -> ESP).
 
 The pad is detected by the 0x42 poll response (0xFF = absent). Polled at ~50 Hz and merged into the
-same USB gamepad (report ID 2, now 16 buttons + 4 axes): d-pad drives the hat
-when the C64 stick is neutral; btn1=cross, btn2=circle, btn3=square,
-btn4=triangle, btn5=L1, btn6=R1, btn7=L2, btn8=R2, btn9=select, btn10=start
-(btn0 = C64 fire). The pad is switched into **analog mode** (config 0x43 0x01
+its own gamepad js0 (report ID 2, 16 buttons + 4 axes): btn1=cross, btn2=circle,
+btn3=square, btn4=triangle, btn5=L1, btn6=R1, btn7=L2, btn8=R2, btn9=select,
+btn10=start, btn11=ANALOG light, btn12=L3, btn13=R3, btn14=key switch.
+The C64 stick is js1 (report ID 3 on a second HID interface).
+The pad is switched into **analog mode** (config 0x43 0x01
 on first detect); axes X/Y = PSX left stick (C64 digital when no pad), Z/Rz =
 PSX right stick. Emulate sticks too: `/api/emu?psx=65535&lx=0&ly=128&rx=128&ry=255`
 (raw 0..255, center 128).

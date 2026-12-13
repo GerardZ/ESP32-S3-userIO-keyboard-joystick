@@ -30,7 +30,9 @@ static const uint8_t PIN_PSX_CMD   = 12;  // open-drain, ESP -> pad
 static const uint8_t PIN_PSX_DATA  = 13;  // open-drain, pad -> ESP
 static const uint8_t PIN_LED       = 48;  // onboard RGB LED (activity)
 
-// ---------- HID composite descriptor: keyboard (report 1) + gamepad (report 2) ----------
+// ---------- HID descriptors ----------
+// instance 0: keyboard (report ID 1) + PSX gamepad (report ID 2)
+// instance 1: C64 gamepad (report ID 3) -> the PC sees TWO joysticks
 static const uint8_t hid_report_desc[] = {
   // ---- keyboard, report ID 1 ----
   0x05, 0x01,        // Usage Page (Generic Desktop)
@@ -70,7 +72,7 @@ static const uint8_t hid_report_desc[] = {
   0x05, 0x01,        // Usage Page (Generic Desktop)
   0x09, 0x05,        // Usage (Game Pad)
   0xA1, 0x01,        // Collection (Application)
-  0x85, 0x02,        //   Report ID (2)
+  0x85, 0x02,        //   Report ID (2) - PSX pad on HID instance 0
   0x05, 0x09,        //   Usage Page (Buttons)
   0x19, 0x01,        //   Usage Minimum (Button 1)
   0x29, 0x10,        //   Usage Maximum (16: btn1=fire, btn2..=PSX pad)
@@ -101,15 +103,33 @@ static const uint8_t hid_report_desc[] = {
   0x75, 0x08,        //   Report Size (8)
   0x95, 0x04,        //   Report Count (4)
   0x81, 0x02,        //   Input (X, Y, Z, Rz)
-  0xC0               // End Collection
+  0xC0               // End Collection (PSX gamepad)
+};
+
+// second HID interface: C64 digital joystick as its own gamepad (report ID 3)
+static const uint8_t c64_report_desc[] = {
+  0x05, 0x01, 0x09, 0x05, 0xA1, 0x01,
+  0x85, 0x03,        //   Report ID (3)
+  0x05, 0x09, 0x19, 0x01, 0x29, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01,
+  0x81, 0x02,        //   Input (fire button)
+  0x95, 0x07, 0x75, 0x01, 0x81, 0x01,  // pad
+  0x05, 0x01, 0x09, 0x39, 0x15, 0x01, 0x25, 0x08, 0x35, 0x00, 0x46, 0x3B, 0x01, 0x65, 0x14,
+  0x75, 0x04, 0x95, 0x01, 0x81, 0x02,
+  0x75, 0x04, 0x95, 0x01, 0x81, 0x01,
+  0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02,
+  0xC0
 };
 
 static Adafruit_USBD_HID usbHid(hid_report_desc, sizeof(hid_report_desc),
                                 HID_ITF_PROTOCOL_NONE, 1, false);
+static Adafruit_USBD_HID usbHid2(c64_report_desc, sizeof(c64_report_desc),
+                                 HID_ITF_PROTOCOL_NONE, 1, false);
+static bool hid2Up = false;
 
 // report layouts
 struct KbdReport { uint8_t modifier; uint8_t reserved; uint8_t keys[6]; };
-struct JoyReport { uint16_t buttons; uint8_t hat; int8_t x; int8_t y; int8_t z; int8_t rz; };
+struct JoyReport { uint16_t buttons; uint8_t hat; int8_t x; int8_t y; int8_t z; int8_t rz; };  // report 2: PSX
+struct C64Report { uint8_t buttons; uint8_t hat; int8_t x; int8_t y; };                          // report 3: C64
 
 // ---------- programmable key (NVS persisted HID keycode) ----------
 static Preferences keyPrefs;
@@ -278,7 +298,8 @@ static uint8_t hatValue() {
 // silently drop the second report.
 static KbdReport pendK = { 0, 0, { 0, 0, 0, 0, 0, 0 } };
 static JoyReport pendJ = { 0, 0, 0, 0, 0, 0 };
-static bool pendKSet = false, pendJSet = false;
+static C64Report pendC = { 0, 0, 0, 0 };
+static bool pendKSet = false, pendJSet = false, pendCSet = false;
 
 static void sendReports(bool force) {
   KbdReport k = { 0, 0, { 0, 0, 0, 0, 0, 0 } };
@@ -300,39 +321,42 @@ static void sendReports(bool force) {
   if (emuPsxOn || psxAnalog)  btns |= 1 << 11;  // "analog" light/state
   if (sKey)                  btns |= 1 << 14;    // key switch mirrored, so the
                                                   // monitor (gamepad-only) sees it too
-  // hat: C64 stick if moved, else PSX d-pad
-  uint8_t hat = hatValue();
-  if (hat == 0) {
+  // PSX hat from the d-pad (1-based, 0=neutral)
+  uint8_t phat = 0;
+  {
     bool u = psxDown(PSX_UP), d = psxDown(PSX_DOWN),
          l = psxDown(PSX_LEFT), r = psxDown(PSX_RIGHT);
-    if (u && l) hat = 8; else if (u && r) hat = 2; else if (d && l) hat = 6;
-    else if (d && r) hat = 4; else if (u) hat = 1; else if (r) hat = 3;
-    else if (d) hat = 5; else if (l) hat = 7;
+    if (u && l) phat = 8; else if (u && r) phat = 2; else if (d && l) phat = 6;
+    else if (d && r) phat = 4; else if (u) phat = 1; else if (r) phat = 3;
+    else if (d) phat = 5; else if (l) phat = 7;
   }
-  // X/Y = PSX left stick when the pad is in analog mode, else C64 digital;
-  // Z/Rz = PSX right stick (centered 0 when absent)
-  int8_t ax, ay, az, arz;
-  if (emuPsxOn || (psxPresent && psxAnalog)) {  // pad present with valid sticks
+  // X/Y = PSX left stick when the pad is in analog mode; Z/Rz = right stick
+  int8_t ax = 0, ay = 0, az = 0, arz = 0;
+  if (emuPsxOn || (psxPresent && psxAnalog)) {
     ax = (int8_t)((emuPsxOn ? emuPsxLX : psxLX) - 128);
     ay = (int8_t)((emuPsxOn ? emuPsxLY : psxLY) - 128);
     az = (int8_t)((emuPsxOn ? emuPsxRX : psxRX) - 128);
     arz = (int8_t)((emuPsxOn ? emuPsxRY : psxRY) - 128);
-  } else {
-    ax = (int8_t)(sLeft ? -127 : (sRight ? 127 : 0));
-    ay = (int8_t)(sUp ? -127 : (sDown ? 127 : 0));
-    az = 0; arz = 0;
   }
-  JoyReport j = { btns, hat, ax, ay, az, arz };
-  static KbdReport lastK; static JoyReport lastJ; static bool first = true;
+  JoyReport j = { btns, phat, ax, ay, az, arz };
+  // C64 stick on its own gamepad (report 3)
+  C64Report c = { (uint8_t)(sFire ? 1 : 0), hatValue(),
+                 (int8_t)(sLeft ? -127 : (sRight ? 127 : 0)),
+                 (int8_t)(sUp ? -127 : (sDown ? 127 : 0)) };
+  static KbdReport lastK; static JoyReport lastJ; static C64Report lastC; static bool first = true;
   if (force || first || memcmp(&k, &lastK, sizeof k) != 0) { pendK = k; pendKSet = true; }
   if (force || first || memcmp(&j, &lastJ, sizeof j) != 0) { pendJ = j; pendJSet = true; }
-  first = false; lastK = k; lastJ = j;
+  if (force || first || memcmp(&c, &lastC, sizeof c) != 0) { pendC = c; pendCSet = true; }
+  first = false; lastK = k; lastJ = j; lastC = c;
 }
 
 static void pumpReports() {
-  if (!usbHid.ready()) return;
-  if (pendKSet && usbHid.sendReport(1, &pendK, sizeof pendK)) pendKSet = false;
-  if (pendJSet && usbHid.sendReport(2, &pendJ, sizeof pendJ)) pendJSet = false;
+  if (usbHid.ready()) {  // interface 0: report 1 = keyboard, 2 = PSX gamepad
+    if (pendKSet && usbHid.sendReport(1, &pendK, sizeof pendK)) pendKSet = false;
+    else if (pendJSet && usbHid.sendReport(2, &pendJ, sizeof pendJ)) pendJSet = false;
+  }
+  if (hid2Up && usbHid2.ready() && pendCSet && usbHid2.sendReport(3, &pendC, sizeof pendC))
+    pendCSet = false;
 }
 
 static void pollSwitches() {
@@ -408,7 +432,9 @@ void setup() {
   keyCode = (uint8_t)keyPrefs.getUInt("code", 0x2C);
 
   TinyUSBDevice.begin();
-  usbHid.begin();
+  usbHid.begin();   // keyboard + PSX gamepad (report 2)
+  hid2Up = usbHid2.begin();  // C64 gamepad (report 3) on its own interface
+  Serial.printf("[HID] main=%d second=%d\n", usbHid.isValid(), hid2Up);
   Serial.printf("[HID] composite keyboard+gamepad up, key=0x%02X (%s)\n",
                 keyCode, keyName(keyCode));
 
@@ -417,6 +443,7 @@ void setup() {
   webAddRoute("/api/emu", HTTP_GET, [](AsyncWebServerRequest *req) {
     if (req->hasParam("clear")) {
       emuOn = false;
+      emuReset();  // also drop any emulated PSX buttons/sticks, else they stick
     } else {
       emuOn = true;
       emuReset();  // each request sets the full emulated state
@@ -443,6 +470,7 @@ void setup() {
       JsonVariant v = cmd["v"];
       if (v.is<const char *>() && String(v.as<const char *>()) == "clear") {
         emuOn = false;
+        emuReset();  // also drop any emulated PSX buttons/sticks, else they stick
       } else if (v.is<JsonObject>()) {
         emuOn = true;
         emuReset();  // each command sets the full emulated state
